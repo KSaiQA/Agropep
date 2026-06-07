@@ -1,0 +1,142 @@
+# Maven
+# Build your Java project and run tests with Apache Maven.
+# Add steps that analyze code, save build artifacts, deploy, and more:
+# https://docs.microsoft.com/azure/devops/pipelines/languages/java
+
+trigger:
+  - None
+
+pool:
+  vmImage: 'windows-latest'
+
+parameters:
+  - name: environment
+    displayName: Select Environment
+    type: string
+    default: qa
+    values:
+      - dev
+      - qa
+  - name: testTypes
+    displayName: Select Web/API to Execute
+    type: string
+    default: web
+    values:
+      - web
+      - api
+      - web,api
+  - name: tags
+    displayName: Select Modules to Execute
+    type: string
+    default: regression
+    values:
+      - regression
+
+variables:
+  testProfile: $[format('-Dspring.profiles.active=qawebchrome')]
+  regression: $[format('-Dcucumber.filter.tags="@regression"')]
+  smoke: $[format('-Dcucumber.filter.tags=$(tagsToRun)')]
+
+schedules:
+  - cron: "5 18 * * *"
+    displayName: FritoLay Automation Tests
+    branches:
+      include:
+        - main
+    always : true
+
+stages:
+  - ${{ each type in split(parameters.testTypes, ',') }}:
+      - stage: TestExecution_${{type}}
+        displayName: 'Currently Executing ${{type}} Test Scripts'
+        dependsOn: []
+        jobs:
+          - job: Test_${{type}}
+            displayName: 'Regression Test Execution'
+            steps:
+              - task: Bash@3
+                name: 'TagsExpressionEvaluator'
+                inputs:
+                  targetType: 'inline'
+                  script: |
+                    set env=${{parameters.environment}}
+                    echo "country: "${{parameters.country}}
+                    echo "tags: "${{parameters.tags}}
+                    echo "test type: "${{type}}
+                    #tagExpression= "@${{parameters.tags}} and @${{type}}"
+                    #echo "tagsExpression:---- $tagsExpression"
+                    set mvnCmd = "-Dcucumber.filter.tags=@${{parameters.tags}} and @${{type}}"
+                    #echo "##vso[task.setvariable variable=tagsToRun;isoutput=true]$tagExpression"
+                    #echo "maven command to execute: -Dcucumber.filter.tags=$(TagsExpressionEvaluator.tagsExpression)"
+                    echo "maven command to execute: "$mvnCmd
+
+              - task: Maven@4
+                inputs:
+                  mavenPomFile: 'pom.xml'
+                  mavenOptions: '-Xmx3072m'
+                  javaHomeOption: 'JDKVersion'
+                  jdkVersionOption: '17'
+                  publishJUnitResults: true
+                  testResultsFiles: '**/results/cucumber.xml'
+                  goals: 'clean test'
+                  options: '-Denvironment=${{parameters.environment}} -Dcucumber.filter.tags="@${{parameters.tags}} and @${{type}}"'
+                condition: always()
+
+              - task: CopyFiles@2
+                inputs:
+                  Contents: '**/Report/web/**'
+                  TargetFolder: '$(build.artifactstagingdirectory)'
+                condition: always()
+
+              - task: PublishBuildArtifacts@1
+                inputs:
+                  PathtoPublish: '$(Build.ArtifactStagingDirectory)'
+                  ArtifactName: 'artifacts'
+                  publishLocation: 'Container'
+                  TargetPath: '**/Report/web/**'
+                condition: always()
+
+          - job: SendEmailNotification
+            timeoutInMinutes: 10
+            displayName: 'Send Email Notification'
+            dependsOn: Test_${{type}}
+            condition: always()
+            pool:
+              name: On Premise Windows
+              timeoutInMinutes: 10
+
+              steps:
+                - task: DownloadPipelineArtifact@2
+                  displayName: 'Download Pipeline Artifact'
+                  inputs:
+                    artifactName: 'artifacts'
+                    targetPath: '$(System.DefaultWorkingDirectory)/TestResults'
+
+                - task: PublishCucumberReport@1
+                  inputs:
+                    jsonDir: '$(System.DefaultWorkingDirectory)'
+                    outputPath: '$(System.DefaultWorkingDirectory)'
+                    theme: 'bootstrap'
+                    reportSuiteAsScenarios: true
+                    name: 'TestExecutionReport-${{parameters.country}}-{{$parameters.tags}}'
+                    title: 'TestExecutionReport-${{parameters.country}}-{{$parameters.tags}}'
+
+                - task: SendEmail@1
+                  inputs:
+                    From: 'centralautomation@pepsico.com'
+                    To: '@pepsico.com'
+                    Subject: 'FritoLay Test Automation Results'
+                    Body: |
+                      <html>
+                      <body>
+                      <p>Hi Team</p>
+                      <p>Please find the execution summary for '$(Build.DefinitionName)' pipeline with latest runid as '$(Build.BuildNumber)'.</p>
+                      <p> Regards,</br>
+                          FritoLay Testing Team </p>
+                      </body>
+                      </html>
+                    BodyAsHtml: false
+                    AddAttachment: false
+                    SmtpServer: 'mail.pepsico.pvt'
+                    SmtpPort: '25'
+                    UseSSL: false

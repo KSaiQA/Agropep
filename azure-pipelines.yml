@@ -1,0 +1,62 @@
+trigger: none
+#- main  # Adjust the branch as needed
+
+pool:
+  vmImage: 'ubuntu-latest'
+
+variables:
+  testProfile: '-Denvironment=qa'    # Define or override as needed
+  testFilters: '-Dcucumber.tags="@Login"'    # Define or override as needed
+steps:
+
+- task: JavaToolInstaller@0
+  inputs:
+    versionSpec: '21'
+    jdkArchitectureOption: 'x64'
+    jdkSourceOption: 'PreInstalled'
+
+- script: |
+    echo "Installing Google Chrome"
+    wget https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
+    sudo apt-get update
+    sudo apt-get install -y ./google-chrome-stable_current_amd64.deb
+  displayName: 'Install Google Chrome'
+  
+- script: |
+    which google-chrome
+    google-chrome --version
+  displayName: 'Verify Chrome Installation'
+
+- task: Maven@3
+  displayName: 'Test Validation'
+#   timeoutInMinutes: 350
+  inputs:
+    mavenPomFile: 'pom.xml'
+    mavenOptions: '-Xmx3072m'
+    javaHomeOption: 'path'
+    # jdkDirectory: '/opt/java/jdk21'
+    jdkDirectory: '$(JAVA_HOME)'
+    publishJUnitResults: true
+    testResultsFiles: '**/target/cucumber.html'
+    mavenVersionOption: 'Default'
+    # mavenDirectory: '$(Build.SourcesDirectory)/maven/apache-maven-3.8.4'
+    mavenSetM2Home: true
+    goals: 'clean test'
+    options: '$(testProfile) $(testFilters)'
+  continueOnError: true
+
+- task: CopyFiles@2
+  displayName: 'Copying cucumber reports'
+  inputs:
+    SourceFolder: '$(system.defaultworkingdirectory)'
+    contents: '**/cucumber-html-report.html'
+    targetFolder: $(Build.ArtifactStagingDirectory)/results
+    flattenFolders: true
+  condition: always()
+
+- task: PublishBuildArtifacts@1
+  displayName: 'Publishing cucumber reports'
+  inputs:
+    pathToPublish: $(Build.ArtifactStagingDirectory)
+    artifactName: CucumberReports
+  condition: always()
